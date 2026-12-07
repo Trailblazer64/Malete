@@ -12,7 +12,9 @@ if (!window.supabase) {
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const POST_FIELDS =
-  "id, body, media_type, media_url, created_at, user_id, profiles!posts_user_id_fkey(username, avatar_url)";
+  "id, body, media_type, media_url, created_at, user_id, profiles!posts_user_id_fkey(username, display_name, avatar_url)";
+const COMMENT_FIELDS =
+  "id, body, created_at, user_id, post_id, profiles!comments_user_id_fkey(username, display_name, avatar_url)";
 const MAX_IMAGE_MB = 5;
 const MAX_VIDEO_MB = 20;
 
@@ -21,12 +23,14 @@ const svg = (inner) =>
 const ICON = {
   heart: svg('<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/>'),
   trash: svg('<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>'),
+  comment: svg('<path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>'),
 };
 
 let me = null;
 let posts = [];
 let profilePosts = [];
 let likes = {};
+let commentCounts = {};
 let following = new Set();
 let tab = "all";
 let authMode = "login";
@@ -34,6 +38,10 @@ let pickedFile = null;
 let previewUrl = null;
 let currentView = "home";
 let currentProfile = null;
+let currentPost = null;
+let currentPostId = null;
+let comments = [];
+let navCount = 0;
 
 /* ---------- Helpers ---------- */
 
@@ -52,6 +60,11 @@ function hueOf(name) {
 }
 
 const safeUrl = (u) => typeof u === "string" && /^https?:\/\//i.test(u);
+
+const profOf = (row) => {
+  const p = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles;
+  return p || { username: "unknown", display_name: "", avatar_url: "" };
+};
 
 function avatar(username, size = "", link = true, url = "") {
   const a = document.createElement(link ? "a" : "span");
@@ -186,6 +199,7 @@ $("loginBtn").addEventListener("click", () => openAuth("login"));
 $("signupBtn").addEventListener("click", () => openAuth("signup"));
 $("heroLogin").addEventListener("click", () => openAuth("login"));
 $("heroJoin").addEventListener("click", () => openAuth("signup"));
+$("commentLoginBtn").addEventListener("click", () => openAuth("login"));
 $("switchBtn").addEventListener("click", () =>
   setAuthMode(authMode === "login" ? "signup" : "login")
 );
@@ -237,7 +251,7 @@ async function applySession(session) {
   if (session) {
     const { data } = await db
       .from("profiles")
-      .select("id, username, created_at, avatar_url")
+      .select("id, username, created_at, avatar_url, display_name, bio")
       .eq("id", session.user.id)
       .maybeSingle();
     me =
@@ -282,30 +296,44 @@ $("meBtn").addEventListener("click", () => {
 
 /* ---------- Routing ---------- */
 
+function setView(v) {
+  currentView = v;
+  $("homeView").hidden = v !== "home";
+  $("profileView").hidden = v !== "profile";
+  $("postView").hidden = v !== "post";
+  $("hero").hidden = v !== "home" || !!me;
+}
+
 function route() {
   const h = decodeURIComponent(location.hash || "");
-  if (h.startsWith("#@") && h.length > 2) showProfile(h.slice(2));
+  if (h.startsWith("#post/") && /^\d+$/.test(h.slice(6))) showPost(h.slice(6));
+  else if (h.startsWith("#@") && h.length > 2) showProfile(h.slice(2));
   else showHome();
 }
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => {
+  navCount++;
+  route();
+});
+
+function goBack() {
+  if (navCount > 0) history.back();
+  else location.hash = "";
+}
+$("backBtn").addEventListener("click", goBack);
+$("postBack").addEventListener("click", goBack);
 
 $("brand").addEventListener("click", () => {
   if (!location.hash || location.hash === "#") loadFeed();
 });
-$("backBtn").addEventListener("click", () => {
-  location.hash = "";
-});
 
 function showHome() {
-  currentView = "home";
-  $("homeView").hidden = false;
-  $("profileView").hidden = true;
-  $("hero").hidden = !!me;
+  setView("home");
   loadFeed();
 }
 
 function refreshCurrent() {
   if (currentView === "profile") showProfile(currentProfile);
+  else if (currentView === "post") showPost(currentPostId);
   else loadFeed();
 }
 
@@ -334,6 +362,16 @@ async function fetchLikes(list) {
   (data || []).forEach((x) => likes[x.post_id] && likes[x.post_id].push(x.user_id));
 }
 
+async function fetchCounts(list) {
+  list.forEach((p) => (commentCounts[p.id] = 0));
+  if (!list.length) return;
+  const { data } = await db
+    .from("comments")
+    .select("post_id")
+    .in("post_id", list.map((p) => p.id));
+  (data || []).forEach((x) => (commentCounts[x.post_id] = (commentCounts[x.post_id] || 0) + 1));
+}
+
 async function loadFeed(quiet = false) {
   const box = $("feed");
   if (!quiet) showSkeleton(box);
@@ -348,13 +386,19 @@ async function loadFeed(quiet = false) {
     return;
   }
   posts = data;
-  await fetchLikes(posts);
+  await Promise.all([fetchLikes(posts), fetchCounts(posts)]);
   redraw();
 }
 
 function redraw() {
   if (currentView === "profile") {
     renderPosts($("profileFeed"), profilePosts, { showFollow: false, emptyTitle: "No posts yet", emptyText: "Nothing here so far." });
+  } else if (currentView === "post") {
+    if (currentPost) {
+      $("postDetail").innerHTML = "";
+      $("postDetail").append(postEl(currentPost, { showFollow: true, detail: true }));
+    }
+    renderComments();
   } else {
     renderPosts($("feed"), posts, {
       showFollow: true,
@@ -378,28 +422,42 @@ function renderPosts(box, list, opts) {
   list.forEach((p) => box.append(postEl(p, opts)));
 }
 
-function postEl(p, opts) {
-  const prof = Array.isArray(p.profiles) ? p.profiles[0] : p.profiles;
-  const username = prof ? prof.username : "unknown";
+function nameParts(prof) {
+  const username = prof.username;
+  const name = document.createElement("a");
+  name.className = "post-name";
+  name.href = "#@" + encodeURIComponent(username);
+  name.textContent = prof.display_name || "@" + username;
+  let handle = null;
+  if (prof.display_name) {
+    handle = document.createElement("span");
+    handle.className = "post-handle";
+    handle.textContent = "@" + username;
+  }
+  return { name, handle };
+}
+
+function postEl(p, opts = {}) {
+  const prof = profOf(p);
+  const username = prof.username;
   const mine = me && me.id === p.user_id;
 
   const el = document.createElement("article");
   el.className = "post";
-  el.append(avatar(username, "", true, prof ? prof.avatar_url : ""));
+  el.append(avatar(username, "", true, prof.avatar_url));
 
   const main = document.createElement("div");
   main.className = "post-main";
 
   const head = document.createElement("div");
   head.className = "post-head";
-  const name = document.createElement("a");
-  name.className = "post-name";
-  name.href = "#@" + encodeURIComponent(username);
-  name.textContent = "@" + username;
+  const { name, handle } = nameParts(prof);
+  head.append(name);
+  if (handle) head.append(handle);
   const time = document.createElement("span");
   time.className = "post-time";
   time.textContent = "· " + timeAgo(p.created_at);
-  head.append(name, time);
+  head.append(time);
 
   if (me && !mine && opts.showFollow) {
     const on = following.has(p.user_id);
@@ -413,8 +471,9 @@ function postEl(p, opts) {
 
   if (p.body) {
     const body = document.createElement("p");
-    body.className = "post-body";
+    body.className = "post-body" + (opts.detail ? "" : " link-body");
     body.textContent = p.body;
+    if (!opts.detail) body.onclick = () => (location.hash = "#post/" + p.id);
     main.append(body);
   }
 
@@ -440,6 +499,7 @@ function postEl(p, opts) {
 
   const actions = document.createElement("div");
   actions.className = "post-actions";
+
   const list = likes[p.id] || [];
   const liked = me && list.includes(me.id);
   const lb = document.createElement("button");
@@ -451,6 +511,20 @@ function postEl(p, opts) {
   lb.append(n);
   lb.onclick = () => toggleLike(p);
   actions.append(lb);
+
+  const cb = document.createElement("button");
+  cb.className = "act comment-btn";
+  cb.setAttribute("aria-label", "Comments");
+  cb.innerHTML = ICON.comment;
+  const cn = document.createElement("span");
+  const count = commentCounts[p.id] || 0;
+  cn.textContent = count ? String(count) : "";
+  cb.append(cn);
+  cb.onclick = () => {
+    if (opts.detail) $("commentInput").focus();
+    else location.hash = "#post/" + p.id;
+  };
+  actions.append(cb);
 
   if (mine) {
     const del = document.createElement("button");
@@ -492,7 +566,7 @@ async function toggleFollow(userId) {
   if (on) following.delete(userId);
   else following.add(userId);
   if (currentView === "profile") showProfile(currentProfile);
-  else if (tab === "following") loadFeed();
+  else if (currentView === "home" && tab === "following") loadFeed();
   else redraw();
 }
 
@@ -511,8 +585,143 @@ async function deletePost(p) {
   if (path) db.storage.from("media").remove([path]);
   posts = posts.filter((x) => x.id !== p.id);
   profilePosts = profilePosts.filter((x) => x.id !== p.id);
-  redraw();
   toast("Post deleted");
+  if (currentView === "post") {
+    location.hash = "";
+    return;
+  }
+  redraw();
+}
+
+/* ---------- Post page and comments ---------- */
+
+async function showPost(id) {
+  setView("post");
+  currentPostId = id;
+  currentPost = null;
+  comments = [];
+  window.scrollTo({ top: 0 });
+  updateCommentForm();
+  $("commentList").innerHTML = "";
+
+  const box = $("postDetail");
+  showSkeleton(box);
+
+  const { data, error } = await db.from("posts").select(POST_FIELDS).eq("id", id).maybeSingle();
+  if (error) return renderState(box, "Couldn't load post", error.message, "Try again", () => showPost(id));
+  if (!data) return renderState(box, "Post not found", "It may have been deleted.");
+  currentPost = data;
+  await fetchLikes([data]);
+
+  const c = await db
+    .from("comments")
+    .select(COMMENT_FIELDS)
+    .eq("post_id", data.id)
+    .order("created_at", { ascending: true });
+  if (c.error) toast("Could not load comments: " + c.error.message, "err");
+  comments = c.data || [];
+  commentCounts[data.id] = comments.length;
+  redraw();
+}
+
+function updateCommentForm() {
+  $("commentForm").hidden = !me;
+  $("commentLogin").hidden = !!me;
+  if (me) {
+    $("commentAvatar").innerHTML = "";
+    $("commentAvatar").append(avatar(me.username, "sm", false, me.avatar_url));
+  }
+}
+
+function renderComments() {
+  const box = $("commentList");
+  box.innerHTML = "";
+  if (!comments.length) {
+    const s = document.createElement("div");
+    s.className = "state";
+    const h = document.createElement("h3");
+    h.textContent = "No comments yet";
+    const p = document.createElement("p");
+    p.textContent = "Be the first to reply.";
+    s.append(h, p);
+    box.append(s);
+    return;
+  }
+
+  comments.forEach((c) => {
+    const prof = profOf(c);
+    const row = document.createElement("div");
+    row.className = "comment";
+    row.append(avatar(prof.username, "sm", true, prof.avatar_url));
+
+    const main = document.createElement("div");
+    main.className = "comment-main";
+    const head = document.createElement("div");
+    head.className = "comment-head";
+    const { name, handle } = nameParts(prof);
+    head.append(name);
+    if (handle) head.append(handle);
+    const time = document.createElement("span");
+    time.className = "post-time";
+    time.textContent = "· " + timeAgo(c.created_at);
+    head.append(time);
+
+    const text = document.createElement("p");
+    text.className = "comment-text";
+    text.textContent = c.body;
+    main.append(head, text);
+    row.append(main);
+
+    const canDelete = me && (me.id === c.user_id || (currentPost && me.id === currentPost.user_id));
+    if (canDelete) {
+      const del = document.createElement("button");
+      del.className = "act del";
+      del.setAttribute("aria-label", "Delete comment");
+      del.innerHTML = ICON.trash;
+      del.onclick = () => deleteComment(c);
+      row.append(del);
+    }
+    box.append(row);
+  });
+}
+
+$("commentInput").addEventListener("input", () => {
+  $("commentBtn").disabled = !$("commentInput").value.trim();
+});
+
+$("commentForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!me || !currentPost) return;
+  const body = $("commentInput").value.trim();
+  if (!body) return;
+
+  const btn = $("commentBtn");
+  btn.disabled = true;
+  const { data, error } = await db
+    .from("comments")
+    .insert({ post_id: currentPost.id, user_id: me.id, body })
+    .select(COMMENT_FIELDS)
+    .single();
+  if (error) {
+    toast("Could not comment: " + error.message, "err");
+    btn.disabled = false;
+    return;
+  }
+  comments.push(data);
+  commentCounts[currentPost.id] = comments.length;
+  $("commentInput").value = "";
+  redraw();
+});
+
+async function deleteComment(c) {
+  const ok = await confirmBox("Delete this comment?", "This cannot be undone.");
+  if (!ok) return;
+  const { error } = await db.from("comments").delete().eq("id", c.id);
+  if (error) return toast("Could not delete: " + error.message, "err");
+  comments = comments.filter((x) => x.id !== c.id);
+  if (currentPost) commentCounts[currentPost.id] = comments.length;
+  redraw();
+  toast("Comment deleted");
 }
 
 /* ---------- Profile photo ---------- */
@@ -567,7 +776,7 @@ async function changeAvatar(file) {
       .select("id");
     if (error) throw error;
     if (!data || !data.length) {
-      throw new Error("Not allowed. Please run the profile photo SQL step in Supabase.");
+      throw new Error("Not allowed. Please run the profile SQL step in Supabase.");
     }
 
     const old = me.avatar_url ? mediaPath(me.avatar_url) : null;
@@ -575,22 +784,69 @@ async function changeAvatar(file) {
 
     me.avatar_url = url;
     renderChrome();
-    if (currentView === "profile") showProfile(currentProfile);
-    else loadFeed(true);
+    refreshCurrent();
     toast("Profile photo updated");
   } catch (err) {
     toast("Could not update photo: " + (err.message || err), "err");
   }
 }
 
+/* ---------- Edit profile ---------- */
+
+function setEditMsg(text) {
+  $("editMsg").textContent = text;
+  $("editMsg").hidden = !text;
+}
+
+function openEdit() {
+  if (!me) return;
+  $("editName").value = me.display_name || "";
+  $("editBio").value = me.bio || "";
+  $("bioCount").textContent = String(160 - $("editBio").value.length);
+  setEditMsg("");
+  showModal("editModal");
+  setTimeout(() => $("editName").focus(), 60);
+}
+
+$("editBio").addEventListener("input", () => {
+  $("bioCount").textContent = String(160 - $("editBio").value.length);
+});
+
+$("editForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!me) return;
+  const display_name = $("editName").value.trim();
+  const bio = $("editBio").value.trim();
+  const btn = $("editBtn");
+  btn.disabled = true;
+  btn.textContent = "Saving...";
+  try {
+    const { data, error } = await db
+      .from("profiles")
+      .update({ display_name: display_name || null, bio: bio || null })
+      .eq("id", me.id)
+      .select("id");
+    if (error) throw error;
+    if (!data || !data.length) throw new Error("Not allowed. Please run the profile SQL step in Supabase.");
+    me.display_name = display_name;
+    me.bio = bio;
+    hideModal("editModal");
+    toast("Profile updated");
+    renderChrome();
+    refreshCurrent();
+  } catch (err) {
+    setEditMsg(err.message || "Could not save. Try again.");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Save";
+  }
+});
+
 /* ---------- Profile ---------- */
 
 async function showProfile(username) {
-  currentView = "profile";
+  setView("profile");
   currentProfile = username;
-  $("homeView").hidden = true;
-  $("profileView").hidden = false;
-  $("hero").hidden = true;
   window.scrollTo({ top: 0 });
 
   const card = $("profileCard");
@@ -600,7 +856,7 @@ async function showProfile(username) {
 
   const { data: prof, error } = await db
     .from("profiles")
-    .select("id, username, created_at, avatar_url")
+    .select("id, username, created_at, avatar_url, display_name, bio")
     .eq("username", username)
     .maybeSingle();
   if (error) return renderState(feed, "Couldn't load profile", error.message, "Try again", () => showProfile(username));
@@ -613,16 +869,34 @@ async function showProfile(username) {
   ]);
 
   profilePosts = pr.data || [];
-  await fetchLikes(profilePosts);
+  await Promise.all([fetchLikes(profilePosts), fetchCounts(profilePosts)]);
 
   card.innerHTML = "";
   card.append(avatar(prof.username, "lg", false, prof.avatar_url));
+
   const h = document.createElement("h2");
-  h.textContent = "@" + prof.username;
+  h.textContent = prof.display_name || "@" + prof.username;
+  card.append(h);
+
+  if (prof.display_name) {
+    const hd = document.createElement("div");
+    hd.className = "handle";
+    hd.textContent = "@" + prof.username;
+    card.append(hd);
+  }
+
+  if (prof.bio) {
+    const bio = document.createElement("p");
+    bio.className = "bio";
+    bio.textContent = prof.bio;
+    card.append(bio);
+  }
+
   const meta = document.createElement("div");
   meta.className = "meta";
   meta.textContent =
     "Joined " + new Date(prof.created_at).toLocaleDateString("en-NG", { month: "long", year: "numeric" });
+  card.append(meta);
 
   const stats = document.createElement("div");
   stats.className = "stats";
@@ -639,7 +913,7 @@ async function showProfile(username) {
     d.append(b, s);
     stats.append(d);
   });
-  card.append(h, meta, stats);
+  card.append(stats);
 
   const row = document.createElement("div");
   row.className = "profile-actions";
@@ -655,8 +929,13 @@ async function showProfile(username) {
       changeAvatar(f);
     };
 
+    const edit = document.createElement("button");
+    edit.className = "btn btn-solid";
+    edit.textContent = "Edit profile";
+    edit.onclick = openEdit;
+
     const change = document.createElement("button");
-    change.className = "btn btn-solid";
+    change.className = "btn btn-outline";
     change.textContent = "Change photo";
     change.onclick = () => picker.click();
 
@@ -667,7 +946,7 @@ async function showProfile(username) {
       await db.auth.signOut();
       location.hash = "";
     };
-    row.append(change, out, picker);
+    row.append(edit, change, out, picker);
   } else if (me) {
     const act = document.createElement("button");
     const on = following.has(prof.id);
@@ -788,6 +1067,7 @@ $("postForm").addEventListener("submit", async (e) => {
     if (currentView === "home" && tab === "all") {
       posts.unshift(data);
       likes[data.id] = [];
+      commentCounts[data.id] = 0;
       redraw();
     } else {
       refreshCurrent();

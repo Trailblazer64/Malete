@@ -49,6 +49,22 @@
       <div id="profileCard" class="profile-card"></div>
       <div id="profileFeed" class="feed"></div>
     </section>
+
+    <section id="postView" hidden>
+      <button id="postBack" class="back">← Back</button>
+      <div id="postDetail" class="feed single"></div>
+      <div class="comments-box">
+        <form id="commentForm" class="comment-form" hidden>
+          <div id="commentAvatar"></div>
+          <input id="commentInput" placeholder="Write a comment..." maxlength="280" autocomplete="off" />
+          <button id="commentBtn" class="btn btn-solid" type="submit" disabled>Reply</button>
+        </form>
+        <p id="commentLogin" class="comment-login" hidden>
+          Log in to join the conversation. <button id="commentLoginBtn" class="link" type="button">Log in</button>
+        </p>
+        <div id="commentList" class="comment-list"></div>
+      </div>
+    </section>
   </main>
 
   <button id="fab" class="fab" aria-label="New post" hidden>
@@ -94,6 +110,27 @@
           <span id="count" class="count">280</span>
           <button id="postBtn" class="btn btn-solid" type="submit" disabled>Post</button>
         </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="editModal" class="modal" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Edit profile">
+      <button class="close" data-close="editModal" aria-label="Close">✕</button>
+      <h2>Edit profile</h2>
+      <p class="sub">Tell people a little about you.</p>
+      <form id="editForm">
+        <div class="stack">
+          <label class="field"><span>Name</span>
+            <input id="editName" maxlength="40" placeholder="Your name" />
+          </label>
+          <label class="field"><span>Bio</span>
+            <textarea id="editBio" rows="3" maxlength="160" placeholder="A short bio"></textarea>
+          </label>
+        </div>
+        <div class="bio-count"><span id="bioCount">160</span></div>
+        <p id="editMsg" class="auth-msg" hidden></p>
+        <button id="editBtn" class="btn btn-solid btn-block" type="submit">Save</button>
       </form>
     </div>
   </div>

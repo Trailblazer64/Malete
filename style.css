@@ -150,3 +150,23 @@ textarea { resize: none; }
 .avatar { overflow: hidden; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .profile-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.post-handle { color: var(--muted); font-size: 0.9rem; }
+.post-body.link-body { cursor: pointer; }
+.act.comment-btn:hover { color: var(--brand); }
+.feed.single { border-radius: var(--radius); }
+
+.comments-box { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); margin-top: 12px; overflow: hidden; }
+.comment-form { display: flex; gap: 10px; align-items: center; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.comment-form input { flex: 1; }
+.comment-login { margin: 0; padding: 16px; color: var(--muted); text-align: center; border-bottom: 1px solid var(--line); }
+.comment { display: flex; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.comment:last-child { border-bottom: none; }
+.comment-main { flex: 1; min-width: 0; }
+.comment-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.comment-text { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment .act.del { margin-left: 0; align-self: flex-start; }
+
+.field { display: grid; gap: 6px; font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+.bio-count { text-align: right; color: var(--muted); font-size: 0.8rem; margin-top: 4px; }
+.bio { margin: 10px 0 0; overflow-wrap: anywhere; }
+.handle { color: var(--muted); font-size: 0.95rem; }
