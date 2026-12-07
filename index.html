@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <title>Malete</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#" id="brand">
+        <span class="logo">M</span>
+        <span class="brand-name">Malete</span>
+      </a>
+      <div class="top-right">
+        <button id="loginBtn" class="btn btn-ghost">Log in</button>
+        <button id="signupBtn" class="btn btn-solid">Join</button>
+        <button id="meBtn" class="avatar-btn" aria-label="My profile" hidden></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <section id="hero" class="hero" hidden>
+      <h2>Share what's happening in Malete</h2>
+      <p>Post updates, photos and videos. Follow people and see what they share.</p>
+      <div class="hero-actions">
+        <button id="heroJoin" class="btn btn-light">Create account</button>
+        <button id="heroLogin" class="btn btn-outline-light">Log in</button>
+      </div>
+    </section>
+
+    <section id="homeView">
+      <div class="tabs">
+        <button class="tab active" data-tab="all">For everyone</button>
+        <button class="tab" data-tab="following" hidden>Following</button>
+      </div>
+      <div id="feed" class="feed"></div>
+    </section>
+
+    <section id="profileView" hidden>
+      <button id="backBtn" class="back">← Back</button>
+      <div id="profileCard" class="profile-card"></div>
+      <div id="profileFeed" class="feed"></div>
+    </section>
+  </main>
+
+  <button id="fab" class="fab" aria-label="New post" hidden>
+    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+
+  <div id="authModal" class="modal" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+      <button class="close" data-close="authModal" aria-label="Close">✕</button>
+      <h2 id="authTitle">Welcome back</h2>
+      <p id="authSub" class="sub">Log in to post, like and follow.</p>
+      <form id="authForm">
+        <div class="stack">
+          <input id="username" placeholder="Username (letters, numbers, _)" maxlength="20" autocapitalize="none" autocomplete="username" hidden />
+          <input id="email" type="email" placeholder="Email" required autocomplete="email" />
+          <input id="password" type="password" placeholder="Password (at least 6 characters)" required minlength="6" autocomplete="current-password" />
+        </div>
+        <p id="authMsg" class="auth-msg" hidden></p>
+        <button id="authBtn" class="btn btn-solid btn-block" type="submit">Log in</button>
+      </form>
+      <p class="switch">
+        <span id="switchText">New to Malete?</span>
+        <button type="button" id="switchBtn" class="link">Create account</button>
+      </p>
+    </div>
+  </div>
+
+  <div id="composerModal" class="modal" hidden>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="New post">
+      <button class="close" data-close="composerModal" aria-label="Close">✕</button>
+      <h2>New post</h2>
+      <form id="postForm">
+        <div class="composer">
+          <div id="composerAvatar"></div>
+          <textarea id="postBody" maxlength="280" rows="4" placeholder="What's happening in Malete?"></textarea>
+        </div>
+        <div id="preview" class="preview" hidden></div>
+        <div class="composer-foot">
+          <label class="icon-btn" title="Add a photo or video">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            <input id="file" type="file" accept="image/*,video/*" hidden />
+          </label>
+          <span id="count" class="count">280</span>
+          <button id="postBtn" class="btn btn-solid" type="submit" disabled>Post</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="confirmModal" class="modal" hidden>
+    <div class="sheet small" role="dialog" aria-modal="true">
+      <h2 id="confirmTitle">Delete post?</h2>
+      <p id="confirmText" class="sub">This cannot be undone.</p>
+      <div class="confirm-actions">
+        <button id="confirmCancel" class="btn btn-outline">Cancel</button>
+        <button id="confirmOk" class="btn btn-danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
