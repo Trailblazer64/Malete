@@ -12,7 +12,7 @@ if (!window.supabase) {
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const POST_FIELDS =
-  "id, body, media_type, media_url, created_at, user_id, profiles!posts_user_id_fkey(username)";
+  "id, body, media_type, media_url, created_at, user_id, profiles!posts_user_id_fkey(username, avatar_url)";
 const MAX_IMAGE_MB = 5;
 const MAX_VIDEO_MB = 20;
 
@@ -51,17 +51,30 @@ function hueOf(name) {
   return h;
 }
 
-function avatar(username, size = "", link = true) {
+const safeUrl = (u) => typeof u === "string" && /^https?:\/\//i.test(u);
+
+function avatar(username, size = "", link = true, url = "") {
   const a = document.createElement(link ? "a" : "span");
   a.className = "avatar " + size;
   if (link) a.href = "#@" + encodeURIComponent(username);
-  a.textContent = (username[0] || "?").toUpperCase();
   const h = hueOf(username);
   a.style.background = `linear-gradient(135deg, hsl(${h} 60% 45%), hsl(${(h + 40) % 360} 60% 36%))`;
+  const initial = (username[0] || "?").toUpperCase();
+  if (url && safeUrl(url)) {
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = "@" + username;
+    img.loading = "lazy";
+    img.onerror = () => {
+      img.remove();
+      a.textContent = initial;
+    };
+    a.append(img);
+  } else {
+    a.textContent = initial;
+  }
   return a;
 }
-
-const safeUrl = (u) => typeof u === "string" && /^https?:\/\//i.test(u);
 
 function toast(msg, kind = "") {
   const t = document.createElement("div");
@@ -224,7 +237,7 @@ async function applySession(session) {
   if (session) {
     const { data } = await db
       .from("profiles")
-      .select("id, username, created_at")
+      .select("id, username, created_at, avatar_url")
       .eq("id", session.user.id)
       .maybeSingle();
     me =
@@ -258,7 +271,7 @@ function renderChrome() {
   document.querySelector('[data-tab="following"]').hidden = !me;
   if (me) {
     $("meBtn").innerHTML = "";
-    $("meBtn").append(avatar(me.username, "sm", false));
+    $("meBtn").append(avatar(me.username, "sm", false, me.avatar_url));
   }
   setTabs();
 }
@@ -372,7 +385,7 @@ function postEl(p, opts) {
 
   const el = document.createElement("article");
   el.className = "post";
-  el.append(avatar(username));
+  el.append(avatar(username, "", true, prof ? prof.avatar_url : ""));
 
   const main = document.createElement("div");
   main.className = "post-main";
@@ -502,6 +515,74 @@ async function deletePost(p) {
   toast("Post deleted");
 }
 
+/* ---------- Profile photo ---------- */
+
+function resizeToSquare(file, size = 400) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(img.width, img.height);
+      const sx = (img.width - s) / 2;
+      const sy = (img.height - s) / 2;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      canvas.getContext("2d").drawImage(img, sx, sy, s, s, 0, 0, size, size);
+      URL.revokeObjectURL(url);
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error("Could not process that picture."))),
+        "image/jpeg",
+        0.85
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Could not read that picture. Try a JPG or PNG."));
+    };
+    img.src = url;
+  });
+}
+
+async function changeAvatar(file) {
+  if (!me || !file) return;
+  if (!file.type.startsWith("image/")) return toast("Please choose a photo.", "err");
+  if (file.size > 10 * 1024 * 1024) return toast("That photo is too big. Choose one under 10 MB.", "err");
+
+  toast("Uploading your photo...");
+  try {
+    const blob = await resizeToSquare(file);
+    const path = `${me.id}/avatar-${Date.now()}.jpg`;
+    const up = await db.storage.from("media").upload(path, blob, {
+      contentType: "image/jpeg",
+      upsert: false,
+    });
+    if (up.error) throw up.error;
+
+    const url = db.storage.from("media").getPublicUrl(path).data.publicUrl;
+    const { data, error } = await db
+      .from("profiles")
+      .update({ avatar_url: url })
+      .eq("id", me.id)
+      .select("id");
+    if (error) throw error;
+    if (!data || !data.length) {
+      throw new Error("Not allowed. Please run the profile photo SQL step in Supabase.");
+    }
+
+    const old = me.avatar_url ? mediaPath(me.avatar_url) : null;
+    if (old) db.storage.from("media").remove([old]);
+
+    me.avatar_url = url;
+    renderChrome();
+    if (currentView === "profile") showProfile(currentProfile);
+    else loadFeed(true);
+    toast("Profile photo updated");
+  } catch (err) {
+    toast("Could not update photo: " + (err.message || err), "err");
+  }
+}
+
 /* ---------- Profile ---------- */
 
 async function showProfile(username) {
@@ -519,7 +600,7 @@ async function showProfile(username) {
 
   const { data: prof, error } = await db
     .from("profiles")
-    .select("id, username, created_at")
+    .select("id, username, created_at, avatar_url")
     .eq("username", username)
     .maybeSingle();
   if (error) return renderState(feed, "Couldn't load profile", error.message, "Try again", () => showProfile(username));
@@ -535,7 +616,7 @@ async function showProfile(username) {
   await fetchLikes(profilePosts);
 
   card.innerHTML = "";
-  card.append(avatar(prof.username, "lg", false));
+  card.append(avatar(prof.username, "lg", false, prof.avatar_url));
   const h = document.createElement("h2");
   h.textContent = "@" + prof.username;
   const meta = document.createElement("div");
@@ -560,25 +641,48 @@ async function showProfile(username) {
   });
   card.append(h, meta, stats);
 
-  const act = document.createElement("button");
+  const row = document.createElement("div");
+  row.className = "profile-actions";
+
   if (me && me.id === prof.id) {
-    act.className = "btn btn-outline";
-    act.textContent = "Log out";
-    act.onclick = async () => {
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = "image/*";
+    picker.hidden = true;
+    picker.onchange = () => {
+      const f = picker.files[0];
+      picker.value = "";
+      changeAvatar(f);
+    };
+
+    const change = document.createElement("button");
+    change.className = "btn btn-solid";
+    change.textContent = "Change photo";
+    change.onclick = () => picker.click();
+
+    const out = document.createElement("button");
+    out.className = "btn btn-outline";
+    out.textContent = "Log out";
+    out.onclick = async () => {
       await db.auth.signOut();
       location.hash = "";
     };
+    row.append(change, out, picker);
   } else if (me) {
+    const act = document.createElement("button");
     const on = following.has(prof.id);
     act.className = "btn " + (on ? "btn-outline" : "btn-solid");
     act.textContent = on ? "Following" : "Follow";
     act.onclick = () => toggleFollow(prof.id);
+    row.append(act);
   } else {
+    const act = document.createElement("button");
     act.className = "btn btn-solid";
     act.textContent = "Log in to follow";
     act.onclick = () => openAuth("login");
+    row.append(act);
   }
-  card.append(act);
+  card.append(row);
 
   redraw();
 }
@@ -588,7 +692,7 @@ async function showProfile(username) {
 function openComposer() {
   if (!me) return openAuth("login");
   $("composerAvatar").innerHTML = "";
-  $("composerAvatar").append(avatar(me.username, "", false));
+  $("composerAvatar").append(avatar(me.username, "", false, me.avatar_url));
   showModal("composerModal");
   setTimeout(() => $("postBody").focus(), 60);
 }

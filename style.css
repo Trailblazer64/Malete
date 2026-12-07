@@ -147,3 +147,6 @@ textarea { resize: none; }
 .toast { background: #0f172a; color: #fff; padding: 11px 18px; border-radius: 999px; font-size: 0.9rem; box-shadow: var(--shadow); max-width: 100%; animation: pop 0.25s ease; }
 .toast.err { background: var(--danger); }
 @keyframes pop { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.avatar { overflow: hidden; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.profile-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
