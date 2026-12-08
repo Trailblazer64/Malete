@@ -15,6 +15,9 @@ const POST_FIELDS =
   "id, body, media_type, media_url, created_at, user_id, profiles!posts_user_id_fkey(username, display_name, avatar_url)";
 const COMMENT_FIELDS =
   "id, body, created_at, user_id, post_id, profiles!comments_user_id_fkey(username, display_name, avatar_url)";
+const NOTIF_FIELDS =
+  "id, type, is_read, created_at, post_id, actor_id, profiles!notifications_actor_id_fkey(username, display_name, avatar_url), posts(id, body)";
+const MSG_FIELDS = "id, sender_id, recipient_id, body, created_at, read_at";
 const MAX_IMAGE_MB = 5;
 const MAX_VIDEO_MB = 20;
 
@@ -43,6 +46,16 @@ let currentPostId = null;
 let comments = [];
 let navCount = 0;
 
+let notifs = [];
+let convs = [];
+let thread = [];
+let threadWith = null;
+let threadSig = "";
+let unreadNotifs = 0;
+let unreadMsgs = 0;
+let badgesReady = false;
+let viewTimer = null;
+
 /* ---------- Helpers ---------- */
 
 function timeAgo(iso) {
@@ -51,6 +64,14 @@ function timeAgo(iso) {
   if (s < 3600) return Math.floor(s / 60) + "m";
   if (s < 86400) return Math.floor(s / 3600) + "h";
   return new Date(iso).toLocaleDateString("en-NG", { day: "numeric", month: "short" });
+}
+
+function stamp(iso) {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString()
+    ? time
+    : d.toLocaleDateString("en-NG", { day: "numeric", month: "short" }) + ", " + time;
 }
 
 function hueOf(name) {
@@ -165,6 +186,17 @@ function renderState(box, title, text, label, action) {
   box.append(s);
 }
 
+function stopViewTimer() {
+  if (viewTimer) clearInterval(viewTimer);
+  viewTimer = null;
+}
+function startViewTimer(fn, ms) {
+  stopViewTimer();
+  viewTimer = setInterval(() => {
+    if (!document.hidden) fn();
+  }, ms);
+}
+
 /* ---------- Sign up and log in ---------- */
 
 function setAuthMsg(text, ok = false) {
@@ -266,6 +298,7 @@ async function applySession(session) {
     me = null;
     following = new Set();
     tab = "all";
+    badgesReady = false;
   }
   renderChrome();
   route();
@@ -281,33 +314,91 @@ function renderChrome() {
   $("loginBtn").hidden = !!me;
   $("signupBtn").hidden = !!me;
   $("meBtn").hidden = !me;
-  $("fab").hidden = !me;
+  $("msgBtn").hidden = !me;
+  $("notifBtn").hidden = !me;
+  $("fab").hidden = !me || currentView === "thread";
   document.querySelector('[data-tab="following"]').hidden = !me;
   if (me) {
     $("meBtn").innerHTML = "";
     $("meBtn").append(avatar(me.username, "sm", false, me.avatar_url));
   }
   setTabs();
+  refreshBadges();
 }
 
 $("meBtn").addEventListener("click", () => {
   if (me) location.hash = "#@" + encodeURIComponent(me.username);
 });
+$("notifBtn").addEventListener("click", () => (location.hash = "#notifications"));
+$("msgBtn").addEventListener("click", () => (location.hash = "#messages"));
+
+/* ---------- Badges ---------- */
+
+function setBadge(id, n) {
+  const el = $(id);
+  el.textContent = n > 99 ? "99+" : String(n);
+  el.hidden = n === 0;
+}
+
+function paintBadges() {
+  setBadge("notifBadge", unreadNotifs);
+  setBadge("msgBadge", unreadMsgs);
+  const total = unreadNotifs + unreadMsgs;
+  document.title = (total ? `(${total}) ` : "") + "Malete";
+}
+
+async function refreshBadges() {
+  if (!me) {
+    unreadNotifs = 0;
+    unreadMsgs = 0;
+    paintBadges();
+    return;
+  }
+  const [n, m] = await Promise.all([
+    db.from("notifications").select("id", { count: "exact", head: true }).eq("user_id", me.id).eq("is_read", false),
+    db.from("messages").select("id", { count: "exact", head: true }).eq("recipient_id", me.id).is("read_at", null),
+  ]);
+  const newN = n.count || 0;
+  const newM = m.count || 0;
+  if (badgesReady) {
+    if (newM > unreadMsgs && currentView !== "thread") toast("New message");
+    else if (newN > unreadNotifs && currentView !== "notif") toast("New notification");
+  }
+  unreadNotifs = newN;
+  unreadMsgs = newM;
+  badgesReady = true;
+  paintBadges();
+}
 
 /* ---------- Routing ---------- */
 
 function setView(v) {
   currentView = v;
+  stopViewTimer();
   $("homeView").hidden = v !== "home";
   $("profileView").hidden = v !== "profile";
   $("postView").hidden = v !== "post";
+  $("notifView").hidden = v !== "notif";
+  $("inboxView").hidden = v !== "inbox";
+  $("threadView").hidden = v !== "thread";
   $("hero").hidden = v !== "home" || !!me;
+  $("fab").hidden = !me || v === "thread";
+}
+
+function requireLogin() {
+  if (me) return true;
+  location.hash = "";
+  openAuth("login");
+  return false;
 }
 
 function route() {
   const h = decodeURIComponent(location.hash || "");
   if (h.startsWith("#post/") && /^\d+$/.test(h.slice(6))) showPost(h.slice(6));
   else if (h.startsWith("#@") && h.length > 2) showProfile(h.slice(2));
+  else if (h === "#notifications") showNotifs();
+  else if (h === "#messages") showInbox();
+  else if (h.startsWith("#chat/") && h.length > 6) showThread(h.slice(6));
   else showHome();
 }
 window.addEventListener("hashchange", () => {
@@ -319,8 +410,9 @@ function goBack() {
   if (navCount > 0) history.back();
   else location.hash = "";
 }
-$("backBtn").addEventListener("click", goBack);
-$("postBack").addEventListener("click", goBack);
+["backBtn", "postBack", "notifBack", "inboxBack", "threadBack"].forEach((id) =>
+  $(id).addEventListener("click", goBack)
+);
 
 $("brand").addEventListener("click", () => {
   if (!location.hash || location.hash === "#") loadFeed();
@@ -334,6 +426,9 @@ function showHome() {
 function refreshCurrent() {
   if (currentView === "profile") showProfile(currentProfile);
   else if (currentView === "post") showPost(currentPostId);
+  else if (currentView === "notif") showNotifs();
+  else if (currentView === "inbox") showInbox();
+  else if (currentView === "thread") loadThread(true);
   else loadFeed();
 }
 
@@ -359,7 +454,7 @@ async function fetchLikes(list) {
     .from("likes")
     .select("post_id, user_id")
     .in("post_id", list.map((p) => p.id));
-  (data || []).forEach((x) => likes[x.post_id] && likes[x.post_id].push(x.user_id));
+    (data || []).forEach((x) => likes[x.post_id] && likes[x.post_id].push(x.user_id));
 }
 
 async function fetchCounts(list) {
@@ -399,7 +494,7 @@ function redraw() {
       $("postDetail").append(postEl(currentPost, { showFollow: true, detail: true }));
     }
     renderComments();
-  } else {
+  } else if (currentView === "home") {
     renderPosts($("feed"), posts, {
       showFollow: true,
       emptyTitle: tab === "following" ? "Nothing here yet" : "No posts yet",
@@ -953,7 +1048,13 @@ async function showProfile(username) {
     act.className = "btn " + (on ? "btn-outline" : "btn-solid");
     act.textContent = on ? "Following" : "Follow";
     act.onclick = () => toggleFollow(prof.id);
-    row.append(act);
+
+    const msg = document.createElement("button");
+    msg.className = "btn btn-outline";
+    msg.textContent = "Message";
+    msg.onclick = () => (location.hash = "#chat/" + encodeURIComponent(prof.username));
+
+    row.append(act, msg);
   } else {
     const act = document.createElement("button");
     act.className = "btn btn-solid";
@@ -965,6 +1066,353 @@ async function showProfile(username) {
 
   redraw();
 }
+
+/* ---------- Notifications ---------- */
+
+const NOTIF_TEXT = {
+  like: "liked your post",
+  comment: "commented on your post",
+  follow: "started following you",
+};
+
+async function showNotifs() {
+  if (!requireLogin()) return;
+  setView("notif");
+  window.scrollTo({ top: 0 });
+  showSkeleton($("notifList"));
+  await loadNotifs(false);
+  startViewTimer(() => loadNotifs(true), 20000);
+}
+
+async function loadNotifs(quiet) {
+  const box = $("notifList");
+  const { data, error } = await db
+    .from("notifications")
+    .select(NOTIF_FIELDS)
+    .eq("user_id", me.id)
+    .order("created_at", { ascending: false })
+    .limit(60);
+  if (error) {
+    if (!quiet) renderState(box, "Couldn't load notifications", error.message, "Try again", showNotifs);
+    return;
+  }
+  if (currentView !== "notif") return;
+  notifs = data || [];
+  renderNotifs();
+
+  const unread = notifs.filter((n) => !n.is_read).map((n) => n.id);
+  if (unread.length) {
+    db.from("notifications")
+      .update({ is_read: true })
+      .in("id", unread)
+      .then(() => refreshBadges());
+  }
+}
+
+function renderNotifs() {
+  const box = $("notifList");
+  box.innerHTML = "";
+  if (!notifs.length) {
+    renderState(box, "No notifications yet", "When someone likes, comments on or follows you, it shows up here.");
+    return;
+  }
+
+  notifs.forEach((n) => {
+    const prof = profOf(n);
+    const row = document.createElement("div");
+    row.className = "notif" + (n.is_read ? "" : " unread");
+    row.append(avatar(prof.username, "sm", false, prof.avatar_url));
+
+    const main = document.createElement("div");
+    main.className = "notif-main";
+    const text = document.createElement("p");
+    text.className = "notif-text";
+    const b = document.createElement("b");
+    b.textContent = prof.display_name || "@" + prof.username;
+    text.append(b, " " + (NOTIF_TEXT[n.type] || "sent you a notification") + " · " + timeAgo(n.created_at));
+    main.append(text);
+
+    const post = Array.isArray(n.posts) ? n.posts[0] : n.posts;
+    if (n.type !== "follow" && post && post.body) {
+      const snip = document.createElement("p");
+      snip.className = "notif-snippet";
+      snip.textContent = post.body;
+      main.append(snip);
+    }
+    row.append(main);
+
+    row.onclick = () => {
+      if (n.type === "follow") location.hash = "#@" + encodeURIComponent(prof.username);
+      else if (n.post_id) location.hash = "#post/" + n.post_id;
+    };
+    box.append(row);
+  });
+}
+
+/* ---------- Messages: inbox ---------- */
+
+async function showInbox() {
+  if (!requireLogin()) return;
+  setView("inbox");
+  window.scrollTo({ top: 0 });
+  showSkeleton($("convList"));
+  await loadConvs(false);
+  startViewTimer(() => loadConvs(true), 15000);
+}
+
+async function loadConvs(quiet) {
+  const box = $("convList");
+  const { data, error } = await db
+    .from("messages")
+    .select(MSG_FIELDS)
+    .or(`sender_id.eq.${me.id},recipient_id.eq.${me.id}`)
+    .order("created_at", { ascending: false })
+    .limit(300);
+  if (error) {
+    if (!quiet) renderState(box, "Couldn't load messages", error.message, "Try again", showInbox);
+    return;
+  }
+
+  const map = new Map();
+  (data || []).forEach((m) => {
+    const other = m.sender_id === me.id ? m.recipient_id : m.sender_id;
+    if (!map.has(other)) map.set(other, { other, last: m, unread: 0 });
+    if (m.recipient_id === me.id && !m.read_at) map.get(other).unread++;
+  });
+
+  const ids = [...map.keys()];
+  const profs = {};
+  if (ids.length) {
+    const p = await db.from("profiles").select("id, username, display_name, avatar_url").in("id", ids);
+    (p.data || []).forEach((x) => (profs[x.id] = x));
+  }
+  if (currentView !== "inbox") return;
+
+  convs = [...map.values()].filter((c) => profs[c.other]).map((c) => ({ ...c, prof: profs[c.other] }));
+  renderConvs();
+}
+
+function renderConvs() {
+  const box = $("convList");
+  box.innerHTML = "";
+  if (!convs.length) {
+    renderState(
+      box,
+      "No messages yet",
+      "Type a username above, or open someone's profile and tap Message."
+    );
+    return;
+  }
+
+  convs.forEach((c) => {
+    const row = document.createElement("div");
+    row.className = "conv" + (c.unread ? " unread" : "");
+    row.append(avatar(c.prof.username, "", false, c.prof.avatar_url));
+
+    const main = document.createElement("div");
+    main.className = "conv-main";
+    const top = document.createElement("div");
+    top.className = "conv-top";
+    const name = document.createElement("span");
+    name.className = "conv-name";
+    name.textContent = c.prof.display_name || "@" + c.prof.username;
+    const time = document.createElement("span");
+    time.className = "conv-time";
+    time.textContent = timeAgo(c.last.created_at);
+    top.append(name, time);
+
+    const last = document.createElement("div");
+    last.className = "conv-last";
+    last.textContent = (c.last.sender_id === me.id ? "You: " : "") + c.last.body;
+    main.append(top, last);
+    row.append(main);
+
+    if (c.unread) {
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      dot.textContent = c.unread > 99 ? "99+" : String(c.unread);
+      row.append(dot);
+    }
+
+    row.onclick = () => (location.hash = "#chat/" + encodeURIComponent(c.prof.username));
+    box.append(row);
+  });
+}
+
+$("startForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!me) return;
+  const name = $("startInput").value.trim().replace(/^@/, "");
+  if (!name) return;
+  const { data, error } = await db.from("profiles").select("id, username").eq("username", name).maybeSingle();
+  if (error) return toast(error.message, "err");
+  if (!data) return toast("No one has the username @" + name, "err");
+  if (data.id === me.id) return toast("You can't message yourself.", "err");
+  $("startInput").value = "";
+  location.hash = "#chat/" + encodeURIComponent(data.username);
+});
+
+/* ---------- Messages: chat thread ---------- */
+
+let threadToken = 0;
+
+async function showThread(username) {
+  if (!requireLogin()) return;
+  setView("thread");
+  window.scrollTo({ top: 0 });
+  const token = ++threadToken;
+  threadWith = null;
+  thread = [];
+  threadSig = "";
+  $("threadForm").hidden = true;
+  $("threadHead").innerHTML = "";
+  showSkeleton($("threadBox"));
+
+  const { data: prof, error } = await db
+    .from("profiles")
+    .select("id, username, display_name, avatar_url")
+    .eq("username", username)
+    .maybeSingle();
+  if (token !== threadToken || currentView !== "thread") return;
+
+  const box = $("threadBox");
+  if (error) return renderState(box, "Couldn't open chat", error.message, "Try again", () => showThread(username));
+  if (!prof) return renderState(box, "User not found", "There is no one called @" + username + ".");
+  if (prof.id === me.id) return renderState(box, "That's you", "You can't send a message to yourself.");
+
+  threadWith = prof;
+  const head = $("threadHead");
+  head.append(avatar(prof.username, "sm", true, prof.avatar_url));
+  const { name, handle } = nameParts(prof);
+  head.append(name);
+  if (handle) head.append(handle);
+
+  $("threadForm").hidden = false;
+  $("threadInput").value = "";
+  $("threadSend").disabled = true;
+
+  await loadThread(false);
+  if (token !== threadToken || currentView !== "thread") return;
+  startViewTimer(() => loadThread(true), 4000);
+  setTimeout(() => $("threadInput").focus(), 60);
+}
+
+async function loadThread(quiet) {
+  if (!threadWith || !me) return;
+  const other = threadWith.id;
+  const { data, error } = await db
+    .from("messages")
+    .select(MSG_FIELDS)
+    .or(`and(sender_id.eq.${me.id},recipient_id.eq.${other}),and(sender_id.eq.${other},recipient_id.eq.${me.id})`)
+    .order("created_at", { ascending: true })
+    .limit(200);
+  if (error) {
+    if (!quiet) toast("Could not load messages: " + error.message, "err");
+    return;
+  }
+  if (currentView !== "thread" || !threadWith || threadWith.id !== other) return;
+
+  const sig = data.map((m) => m.id + ":" + (m.read_at ? 1 : 0)).join(",");
+  const changed = sig !== threadSig;
+  const nearBottom = window.innerHeight + window.scrollY >= document.body.scrollHeight - 180;
+  threadSig = sig;
+  thread = data;
+  if (changed || !quiet) renderThread(!quiet || nearBottom);
+
+  const unread = data.filter((m) => m.recipient_id === me.id && !m.read_at).map((m) => m.id);
+  if (unread.length) {
+    await db.from("messages").update({ read_at: new Date().toISOString() }).in("id", unread);
+    refreshBadges();
+  }
+}
+
+function renderThread(scrollDown) {
+  const box = $("threadBox");
+  box.innerHTML = "";
+  if (!thread.length) {
+    const s = document.createElement("div");
+    s.className = "state";
+    const h = document.createElement("h3");
+    h.textContent = "Say hello";
+    const p = document.createElement("p");
+    p.textContent = "Send the first message to @" + threadWith.username + ".";
+    s.append(h, p);
+    box.append(s);
+    return;
+  }
+
+  let lastMineId = null;
+  thread.forEach((m) => {
+    if (m.sender_id === me.id) lastMineId = m.id;
+  });
+
+  thread.forEach((m, i) => {
+    const mine = m.sender_id === me.id;
+    const bubble = document.createElement("div");
+    bubble.className = "bubble " + (mine ? "me" : "them");
+    bubble.textContent = m.body;
+    box.append(bubble);
+
+    const next = thread[i + 1];
+    const gap = next ? new Date(next.created_at) - new Date(m.created_at) : Infinity;
+    const lastInRun = !next || next.sender_id !== m.sender_id || gap > 5 * 60 * 1000;
+    if (lastInRun || m.id === lastMineId) {
+      const meta = document.createElement("div");
+      meta.className = "bubble-meta " + (mine ? "me" : "them");
+      let label = stamp(m.created_at);
+      if (mine && m.id === lastMineId && m.read_at) label += " · Seen";
+      meta.append(label);
+      if (mine) {
+        const del = document.createElement("button");
+        del.className = "mini-link";
+        del.textContent = " Delete";
+        del.onclick = () => deleteMessage(m);
+        meta.append(del);
+      }
+      box.append(meta);
+    }
+  });
+
+  if (scrollDown) window.scrollTo({ top: document.body.scrollHeight });
+}
+
+async function deleteMessage(m) {
+  const ok = await confirmBox("Delete this message?", "It will be removed for both of you.");
+  if (!ok) return;
+  const { error } = await db.from("messages").delete().eq("id", m.id);
+  if (error) return toast("Could not delete: " + error.message, "err");
+  thread = thread.filter((x) => x.id !== m.id);
+  threadSig = thread.map((x) => x.id + ":" + (x.read_at ? 1 : 0)).join(",");
+  renderThread(false);
+}
+
+$("threadInput").addEventListener("input", () => {
+  $("threadSend").disabled = !$("threadInput").value.trim();
+});
+
+$("threadForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!me || !threadWith) return;
+  const body = $("threadInput").value.trim();
+  if (!body) return;
+
+  const btn = $("threadSend");
+  btn.disabled = true;
+  const { data, error } = await db
+    .from("messages")
+    .insert({ sender_id: me.id, recipient_id: threadWith.id, body })
+    .select(MSG_FIELDS)
+    .single();
+  if (error) {
+    toast("Could not send: " + error.message, "err");
+    btn.disabled = !$("threadInput").value.trim();
+    return;
+  }
+  thread.push(data);
+  threadSig = thread.map((x) => x.id + ":" + (x.read_at ? 1 : 0)).join(",");
+  $("threadInput").value = "";
+  renderThread(true);
+});
 
 /* ---------- Posting ---------- */
 
@@ -1091,6 +1539,14 @@ setInterval(() => {
     loadFeed(true);
   }
 }, 45000);
+
+setInterval(() => {
+  if (me && !document.hidden) refreshBadges();
+}, 20000);
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && me) refreshBadges();
+});
 
 setAuthMode("login");
 showSkeleton($("feed"));
